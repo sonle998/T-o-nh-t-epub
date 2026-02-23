@@ -20,7 +20,6 @@ Ghi chú:
 
 import argparse
 import os
-import io
 import re
 import posixpath
 import zipfile
@@ -206,23 +205,15 @@ def save_images(zf: zipfile.ZipFile, paths: List[str], out_dir: str,
     with open(os.path.join(out_dir, "_image_map.csv"), "w", encoding="utf-8") as f:
         f.write("\n".join(mapping_lines))
 
-def main():
-    ap = argparse.ArgumentParser(description="Extract images from an EPUB.")
-    ap.add_argument("epub", help="Đường dẫn file .epub")
-    ap.add_argument("-o", "--out", required=True, help="Thư mục xuất ảnh")
-    ap.add_argument("--keep-names", action="store_true", help="Giữ tên gốc của ảnh trong EPUB")
-    ap.add_argument("--raw", action="store_true", help="Bỏ qua spine, trích TẤT CẢ ảnh theo tên file")
-    ap.add_argument("--prefix", default="", help="Tiền tố đặt trước tên file khi không --keep-names")
-    ap.add_argument("--start", type=int, default=1, help="Số bắt đầu đánh số ảnh (mặc định 1)")
-    args = ap.parse_args()
-
-    with zipfile.ZipFile(args.epub, "r") as zf:
+def process_single_epub(epub_path: str, out_dir: str, keep_names: bool,
+                        raw_mode: bool, prefix: str, start_index: int) -> int:
+    with zipfile.ZipFile(epub_path, "r") as zf:
         try:
             opf_path = find_rootfile_path(zf)
         except Exception:
             opf_path = None
 
-        if not args.raw and opf_path:
+        if not raw_mode and opf_path:
             ordered = collect_images_by_spine(zf, opf_path)
         else:
             ordered = []
@@ -231,12 +222,64 @@ def main():
             # fallback: lấy toàn bộ ảnh
             ordered = collect_all_images(zf)
             if not ordered:
-                raise SystemExit("Không tìm thấy ảnh nào trong EPUB.")
+                raise RuntimeError("Không tìm thấy ảnh nào trong EPUB.")
 
-        save_images(zf, ordered, args.out, keep_names=args.keep_names,
-                    prefix=args.prefix, start_index=args.start)
+        save_images(zf, ordered, out_dir, keep_names=keep_names,
+                    prefix=prefix, start_index=start_index)
+    return len(ordered)
 
-    print(f"Đã xuất {len(ordered)} ảnh vào: {args.out}")
+def collect_epubs_from_dir(folder: str) -> List[str]:
+    epubs = []
+    for name in os.listdir(folder):
+        full = os.path.join(folder, name)
+        if os.path.isfile(full) and name.lower().endswith(".epub"):
+            epubs.append(full)
+    epubs.sort(key=lambda p: natural_key(os.path.basename(p)))
+    return epubs
+
+def main():
+    ap = argparse.ArgumentParser(description="Extract images from an EPUB.")
+    ap.add_argument("epub", help="Đường dẫn file .epub hoặc thư mục chứa các file .epub")
+    ap.add_argument("-o", "--out", required=True, help="Thư mục xuất ảnh")
+    ap.add_argument("--keep-names", action="store_true", help="Giữ tên gốc của ảnh trong EPUB")
+    ap.add_argument("--raw", action="store_true", help="Bỏ qua spine, trích TẤT CẢ ảnh theo tên file")
+    ap.add_argument("--prefix", default="", help="Tiền tố đặt trước tên file khi không --keep-names")
+    ap.add_argument("--start", type=int, default=1, help="Số bắt đầu đánh số ảnh (mặc định 1)")
+    args = ap.parse_args()
+
+    if os.path.isdir(args.epub):
+        epub_files = collect_epubs_from_dir(args.epub)
+        if not epub_files:
+            raise SystemExit("Không tìm thấy file .epub nào trong thư mục đầu vào.")
+
+        os.makedirs(args.out, exist_ok=True)
+        total = 0
+        for epub_file in epub_files:
+            book_name = os.path.splitext(os.path.basename(epub_file))[0]
+            out_dir = os.path.join(args.out, book_name)
+            count = process_single_epub(
+                epub_path=epub_file,
+                out_dir=out_dir,
+                keep_names=args.keep_names,
+                raw_mode=args.raw,
+                prefix=args.prefix,
+                start_index=args.start,
+            )
+            total += count
+            print(f"[{book_name}] Đã xuất {count} ảnh vào: {out_dir}")
+
+        print(f"Hoàn tất {len(epub_files)} file EPUB. Tổng số ảnh: {total}")
+    else:
+        count = process_single_epub(
+            epub_path=args.epub,
+            out_dir=args.out,
+            keep_names=args.keep_names,
+            raw_mode=args.raw,
+            prefix=args.prefix,
+            start_index=args.start,
+        )
+        print(f"Đã xuất {count} ảnh vào: {args.out}")
+
     print("Bảng ánh xạ: _image_map.csv")
 
 if __name__ == "__main__":
